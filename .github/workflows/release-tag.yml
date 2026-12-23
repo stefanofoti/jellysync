@@ -1,0 +1,62 @@
+name: Tag release on merge
+
+# Merging a PR titled "Release X.Y.Z" (anything may follow, e.g.
+# "Release 0.1.4: security updates") tags the merged commit X.Y.Z and starts
+# the image build for that tag.
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [master]
+
+permissions: {}
+
+jobs:
+  tag:
+    # A PR from a fork gets a read-only token, so it can't tag: skip it.
+    if: >-
+      github.event.pull_request.merged == true &&
+      startsWith(github.event.pull_request.title, 'Release ') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write # create the tag
+      actions: write # start build.yml
+
+    steps:
+      - name: Tag the merged commit and start the build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # Through the environment, never inlined: a title is free text.
+          TITLE: ${{ github.event.pull_request.title }}
+          SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          if [[ ! "$TITLE" =~ ^Release\ ([0-9]+\.[0-9]+\.[0-9]+)([^0-9A-Za-z.+-]|$) ]]; then
+            echo "::notice::Title is not 'Release X.Y.Z', nothing to tag"
+            exit 0
+          fi
+          version="${BASH_REMATCH[1]}"
+
+          # The build stamps VERSION into the binary: it must match the tag.
+          file_version="$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/VERSION?ref=$SHA" | tr -d '[:space:]')"
+          if [[ "$file_version" != "$version" ]]; then
+            echo "::error::PR title says $version but VERSION says '$file_version'"
+            exit 1
+          fi
+
+          # An existing tag is fine if it's on this commit (a re-run), and is
+          # never moved otherwise.
+          existing="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$version" --jq ".[] | select(.ref == \"refs/tags/$version\") | .object.sha")"
+          if [[ -z "$existing" ]]; then
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$version" -f sha="$SHA" --silent
+          elif [[ "$existing" != "$SHA" ]]; then
+            echo "::error::Tag $version already exists on $existing"
+            exit 1
+          fi
+
+          # A tag created with GITHUB_TOKEN doesn't trigger build.yml's
+          # "on: push: tags", so start it explicitly on the tag.
+          gh workflow run build.yml --ref "$version"
+          echo "::notice::Tagged $SHA as $version and started the build"
