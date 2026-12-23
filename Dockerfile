@@ -1,11 +1,11 @@
-FROM node:22-alpine AS webbuild
+FROM node:24-alpine AS webbuild
 WORKDIR /web
-COPY web/package.json web/package-lock.json* ./
-RUN npm install
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
 COPY web/ .
 RUN npm run build
 
-FROM golang:1.25-alpine AS build
+FROM golang:1.27-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -15,6 +15,6 @@ COPY VERSION ./VERSION
 COPY --from=webbuild /internal/webui/static ./internal/webui/static
 RUN go build -ldflags "-X main.version=$(cat VERSION)" -o /jellysync ./cmd/jellysync
 
-FROM alpine:3.20
+FROM alpine:3.25
 COPY --from=build /jellysync /jellysync
 ENTRYPOINT ["/jellysync"]
